@@ -5,7 +5,6 @@
 [2026-12-06 01:00 +08] cron 562569: ERROR - No module named perpmarket (tree missing; awaiting restore)
 /home/z/.venv/bin/python3: No module named perpmarket
 /home/z/.venv/bin/python3: No module named perpmarket
-/home/z/.venv/bin/python3: No module named perpmarket
 /home/z/.venv/bin/python3: No module named perpmarket.__main__; 'perpmarket' is a package and cannot be directly executed
 {"ts": "2026-12-06T17:50:09Z", "kind": "snapshot", "marketId": "POLY-7612713-0", "event": "Bitcoin Up or Down - December 6, 12:45PM-12:50PM ET", "outcome": "Up", "duration_s": 300, "remaining_s": 27.8, "market_yes": 0.01, "fair_yes": null, "edge": null, "volume24h": "2000000", "model": "updown", "note": "skipped: window closes in <180s (no CG signal)", "inputs": {}}
 {"ts": "2026-12-06T17:50:09Z", "kind": "snapshot", "marketId": "POLY-7612713-1", "event": "Bitcoin Up or Down - December 6, 12:45PM-12:50PM ET", "outcome": "Down", "duration_s": 300, "remaining_s": 27.8, "market_yes": 1.0, "fair_yes": null, "edge": null, "volume24h": "2000000", "model": "updown", "note": "skipped: window closes in <180s (no CG signal)", "inputs": {}}
