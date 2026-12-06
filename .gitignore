@@ -1,0 +1,3 @@
+reports/cg_cache.json
+__pycache__/
+*.pyc
