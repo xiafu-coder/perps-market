@@ -45,6 +45,11 @@ class CallRecord:
     elapsed_ms: int
     fetched_at: str
     note: str = ""
+    # Audit fix: as_line() referenced self.base_url, but the field did not
+    # exist — the report appendix raised AttributeError exactly when a real
+    # CoinGecko call had succeeded (the better the fetches worked, the more
+    # certain the report was to crash).
+    base_url: str = ""
 
     def as_line(self) -> str:
         tail = f" — {self.note}" if self.note else ""
@@ -100,6 +105,7 @@ class CoinGeckoClient:
                     path=path, status=resp.status_code, elapsed_ms=elapsed,
                     fetched_at=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
                     note=full_note,
+                    base_url=self.base_url,
                 )
             )
             if resp.status_code in RETRYABLE_STATUSES and attempt < retries:

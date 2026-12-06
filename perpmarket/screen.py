@@ -4,7 +4,8 @@ Rules preserved from the D1 build notes:
 - market.openTime is the CREATION time (~24h ago), never the price-window
   start; the window start is derived as closeTime − duration, where duration
   comes from the event tags ("5m" -> 300 s, "15m" -> 900 s).
-- windows with remaining < 180 s are skipped (CoinGecko 5-min granularity);
+- windows with remaining < the min_remaining threshold (default
+  fair.MIN_REMAINING = 180 s) are skipped;
 - edge = fair − market_yes (micro-USD prices from Jupiter);
 - liquidity proxy = event volume24hr (Jupiter does not expose per-market
   liquidity on this endpoint); ranking uses |edge| × liquidity_proxy;
@@ -99,8 +100,13 @@ def coin_name_from_title(title: str) -> str:
 
 
 def screen(events: list, cgc: cgmod.CoinGeckoClient, limit: int = 12, cache: Optional[dict] = None,
-           cg_deadline_s: float = 40.0) -> tuple:
+           cg_deadline_s: float = 40.0,
+           min_remaining: float = fair.MIN_REMAINING) -> tuple:
     """Compute rows for live events. Returns (rows, coin_cache, call_notes).
+
+    min_remaining: windows closing in fewer seconds are skipped with an
+    explicit note. Audit fix: the CLI accepted --min-remaining but silently
+    ignored it, always using the fair.MIN_REMAINING constant.
 
     coin_cache: {coin_id: {"raw": [...], "stats": {...}, "ts": epoch}} —
     seeded from the optional on-disk cache and written back by the caller, so
@@ -143,8 +149,10 @@ def screen(events: list, cgc: cgmod.CoinGeckoClient, limit: int = 12, cache: Opt
                 liquidity_proxy=parsed["volume24h"],
             )
             # fair value only for Up/Down windows with enough time left
-            if remaining is not None and remaining < fair.MIN_REMAINING:
-                row.note = "skipped: window closes in <180s (no CG signal)"
+            if remaining is not None and remaining < min_remaining:
+                row.note = (
+                    f"skipped: window closes in <{int(min_remaining)}s (no CG signal)"
+                )
             else:
                 coin_name = coin_name_from_title(parsed["title"])
                 coin_id = cgmod.coin_id_for_name(coin_name)

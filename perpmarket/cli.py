@@ -34,8 +34,12 @@ def _collect(limit: int, min_remaining: float):
     jc = jupmod.JupClient.from_env()
     cgc = cgmod.CoinGeckoClient.from_env()
     events = jc.live_crypto_events()
+    # Audit fix: min_remaining used to be accepted and dropped on the floor —
+    # screen() silently used the fair.MIN_REMAINING constant, so
+    # `--min-remaining 300` changed nothing for the user.
     rows, coin_cache = scr.screen(
-        events, cgc, limit=limit, cache=cgmod.load_cache(CACHE_PATH)
+        events, cgc, limit=limit, cache=cgmod.load_cache(CACHE_PATH),
+        min_remaining=min_remaining,
     )
     good = {k: v for k, v in coin_cache.items() if v.get("stats") and v.get("raw")}
     cgmod.save_cache(CACHE_PATH, good)
@@ -83,7 +87,8 @@ def do_scan(args) -> int:
         "# perpmarket scan — prediction markets mispricing screen",
         "",
         f"*Run {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}. "
-        f"Model: P(up)=Φ((realized+drift·T′)/(σ·√T′)), unit=5min, windows <180s skipped. "
+        f"Model: P(up)=Φ((realized+drift·T′)/(σ·√T′)), unit=5min, "
+        f"windows <{args.min_remaining:.0f}s skipped. "
         f"Edge = fair − market_yes; ranked by |edge|×volume24h. Read-only: no orders, no wallets.*",
         "",
         "| Market | Outcome | Window left | Market yes | Fair yes | Edge | 24h vol |",
