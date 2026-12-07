@@ -256,12 +256,22 @@ def evaluate(records: list, min_n: int = DEFAULT_MIN_N) -> dict:
     for dur in sorted({r.get("duration_s") for r in records if r.get("duration_s")}):
         horizons[str(dur)] = block([r for r in records if r.get("duration_s") == dur])
 
+    # v0.4.0: the watch log now mixes model families ("updown" 5m/15m
+    # windows and "gbm" strike ladders). The aggregate block pools them;
+    # the by_model split keeps each family's numbers separately readable —
+    # pooling two models into one Brier number without showing the split
+    # would be a methodology bug.
+    models: dict = {}
+    for mdl in sorted({str(r.get("model")) for r in records if r.get("model")}):
+        models[mdl] = block([r for r in records if str(r.get("model")) == mdl])
+
     report = {
         "model_fair": block(records, "p"),
         "baseline_market_quote": block(q_ok, "q") if q_ok else {
             "n": 0, "status": "no usable reference quote", "brier": None, "log_loss": None},
         "baseline_constant_0.5": block([{"p": 0.5, "y": r["y"]} for r in records], "p"),
         "by_horizon_s": horizons,
+        "by_model": models,
         "calibration_model": calibration_bins([(r["p"], r["y"]) for r in records]),
         "calibration_market_quote": calibration_bins(
             [(r["q"], r["y"]) for r in q_ok]) if q_ok else [],
@@ -310,6 +320,8 @@ def render(report: dict, records: list, pending: int, resolutions_meta: dict) ->
     lines.append(row("baseline: constant 0.5", report["baseline_constant_0.5"]))
     for dur, blk in report["by_horizon_s"].items():
         lines.append(row(f"model fair, {dur}s horizon", blk))
+    for mdl, blk in report.get("by_model", {}).items():
+        lines.append(row(f"model fair, {mdl}", blk))
     if report["model_fair"]["status"] != "ok":
         lines += [
             "",

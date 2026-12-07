@@ -3,8 +3,10 @@
 
     python -m perpmarket scan  [--top N] [--out reports] [--min-remaining S]
                                [--book-limit N] [--book-budget S]
+                               [--strike-limit N]
     python -m perpmarket watch [--limit N] [--min-remaining S]
                                [--book-limit N] [--book-budget S]
+                               [--strike-limit N]
     python -m perpmarket eval  [--log reports/watch_log.txt] [--resolve]
                                [--min-n N] [--json reports/eval.json]
 
@@ -35,25 +37,44 @@ from . import screen as scr
 CACHE_PATH = os.path.join("reports", "cg_cache.json")
 
 
-def _collect(limit: int, min_remaining: float):
-    """Fetch events + market stats. Returns (rows, coin_cache, jc, cgc).
+def _collect(limit: int, min_remaining: float, strike_limit: int = 6):
+    """Fetch events (Up/Down windows + strike ladders) and market stats.
 
-    Vol/drift stats are cached on disk (reports/cg_cache.json, TTL 30 min in
-    cg.py) so rate-limited CoinGecko responses do not degrade every run.
+    Returns (rows, coin_cache, jc, cgc, strike_note). Vol/drift stats are
+    cached on disk (reports/cg_cache.json, TTL 30 min in cg.py) so
+    rate-limited CoinGecko responses do not degrade every run; one
+    wall-clock budget (t0) is shared by both screener paths.
+
+    The strike (hit-price) series is fetched by tag and priced with the
+    GBM screener; when that fetch fails the run degrades with an explicit
+    strike_note — the Up/Down screener is unaffected.
     """
     jc = jupmod.JupClient.from_env()
     cgc = cgmod.CoinGeckoClient.from_env()
     events = jc.live_crypto_events()
+    strike_events = []
+    strike_note = ""
+    try:
+        strike_events = jc.strike_events()
+    except Exception as exc:
+        strike_note = f"strike events unavailable: {exc}"
     # Audit fix: min_remaining used to be accepted and dropped on the floor —
     # screen() silently used the fair.MIN_REMAINING constant, so
     # `--min-remaining 300` changed nothing for the user.
+    t0 = time.monotonic()
     rows, coin_cache = scr.screen(
         events, cgc, limit=limit, cache=cgmod.load_cache(CACHE_PATH),
-        min_remaining=min_remaining,
+        min_remaining=min_remaining, t0=t0,
     )
+    if strike_events:
+        srows, coin_cache = scr.screen_strike(
+            strike_events, cgc, limit=strike_limit,
+            cache=coin_cache, min_remaining=min_remaining, t0=t0,
+        )
+        rows = rows + srows
     good = {k: v for k, v in coin_cache.items() if v.get("stats") and v.get("raw")}
     cgmod.save_cache(CACHE_PATH, good)
-    return rows, coin_cache, jc, cgc
+    return rows, coin_cache, jc, cgc, strike_note
 
 
 def _cg_rate_limited(cgc) -> bool:
@@ -68,7 +89,8 @@ def _books(rows, jc, args):
 
 
 def do_watch(args) -> int:
-    rows, coin_cache, jc, cgc = _collect(args.limit, args.min_remaining)
+    rows, coin_cache, jc, cgc, strike_note = _collect(
+        args.limit, args.min_remaining, args.strike_limit)
     rows = _books(rows, jc, args)
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     for r in rows:
@@ -88,6 +110,8 @@ def do_watch(args) -> int:
         "skipped": sum(1 for r in rows if r.note.startswith("skipped")),
         "api_errors": sum(1 for r in rows if r.note.startswith("coingecko error")),
         "books_fetched": sum(1 for r in rows if r.book is not None),
+        "strike_note": strike_note,
+        "gbm_rows": sum(1 for r in rows if r.model == "gbm"),
         "api_calls": len(jc.log) + len(cgc.log),
         "cg_429_seen": _cg_rate_limited(cgc),
         "version": __version__,
@@ -104,7 +128,8 @@ def _f(v):
 
 
 def do_scan(args) -> int:
-    rows, coin_cache, jc, cgc = _collect(args.top, args.min_remaining)
+    rows, coin_cache, jc, cgc, strike_note = _collect(
+        args.top, args.min_remaining, args.strike_limit)
     ranked = scr.rank(rows)
     ranked = _books(ranked, jc, args)
     ts = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
@@ -121,7 +146,11 @@ def do_scan(args) -> int:
         f"Reference quote: Jupiter buyYesPriceUsd (price to BUY the YES "
         f"outcome). Edge = model fair − reference quote — a model-vs-quote "
         f"discrepancy, NOT an executable return (fees/spread/slippage not "
-        f"modelled). Ranked by |edge| × 24h event volume — an activity "
+        f"modelled). Strike-ladder markets ('↑ K'/'↓ K') are priced with "
+        f"terminal-crossing GBM P(S≥K), r=0 (drift not extrapolated) — their "
+        f"resolution counts an intraday touch, so the model is a "
+        f"conservative lower bound. "
+        f"Ranked by |edge| × 24h event volume — an activity "
         f"proxy, NOT liquidity. Read-only: no orders, no wallets.*",
         "",
     ]
@@ -132,9 +161,15 @@ def do_scan(args) -> int:
             "fallback — check the per-market notes before reading edge.",
             "",
         ]
+    if strike_note:
+        lines += [
+            f"> **Strike series warning:** {strike_note}; only the Up/Down "
+            "screener produced rows this run.",
+            "",
+        ]
     lines += [
-        "| Market | Outcome | Left | Quote buyYES | Fair | Discrepancy | Book bid/ask | Spread | 24h vol (event) |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Market | Outcome | Model | Left | Quote buyYES | Fair | Discrepancy | Book bid/ask | Spread | 24h vol (event) |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in ranked[: args.top]:
         left = f"{r.remaining_s:.0f}s" if r.remaining_s is not None else "n/a"
@@ -153,7 +188,7 @@ def do_scan(args) -> int:
             sp = "unavailable"
         vol = f"${_f(r.volume24h_usd):,.0f}" if r.volume24h_usd else "n/a"
         lines.append(
-            f"| {r.title} | {r.outcome} | {left} | {my} | {fy} | {ed} | {bb} | {sp} | {vol} |"
+            f"| {r.title} | {r.outcome} | {r.model} | {left} | {my} | {fy} | {ed} | {bb} | {sp} | {vol} |"
         )
     lines += [
         "",
@@ -168,7 +203,7 @@ def do_scan(args) -> int:
     ]
     for r in ranked[: args.top]:
         lines.append(
-            f"- `{r.market_id}` {r.outcome}: {json.dumps(r.inputs, ensure_ascii=False)} — {r.note or 'ok'}"
+            f"- `{r.market_id}` {r.outcome} [{r.model}]: {json.dumps(r.inputs, ensure_ascii=False)} — {r.note or 'ok'}"
         )
         if r.book:
             lines.append(
@@ -212,6 +247,8 @@ def main(argv=None) -> int:
                         help="max orderbooks fetched per run (0.5 rps each)")
     p_scan.add_argument("--book-budget", type=float, default=20.0,
                         help="wall-clock seconds for orderbook fetches")
+    p_scan.add_argument("--strike-limit", type=int, default=6,
+                        help="max GBM strike rows per run")
 
     p_watch = sub.add_parser("watch", help="quote snapshots for the log (cron entry)")
     p_watch.add_argument("--limit", type=int, default=12)
@@ -220,6 +257,8 @@ def main(argv=None) -> int:
                          help="max orderbooks fetched per watch run")
     p_watch.add_argument("--book-budget", type=float, default=12.0,
                          help="wall-clock seconds for orderbook fetches")
+    p_watch.add_argument("--strike-limit", type=int, default=6,
+                         help="max GBM strike rows per run")
 
     p_eval = sub.add_parser("eval", help="Brier/LogLoss/calibration on RESOLVED snapshots only")
     p_eval.add_argument("--log", default=os.path.join("reports", "watch_log.txt"))
