@@ -15,6 +15,15 @@ granularity gives no signal in the last 3 minutes.
 
 Model 2 — GBM log-normal P(S ≥ K by date) for strike-style markets:
     P = Φ((ln(S/K) + (r − σ²/2)·T) / (σ·√T)), r = 0.
+Wired since v0.4.0 (screen.screen_strike) against the Jupiter hit-price
+ladder series; σ there is annualized from the same 5-minute CG stats the
+Up/Down model uses (annualize_stats), and r is fixed at 0 — the 24h
+momentum estimate is NOT extrapolated over multi-day horizons (verified
+live 2026-12-07: drift_annual ≈ 25 priced a ↓-strike at 0.000 against a
+0.411 quote). Note: those markets resolve on an intraday TOUCH of the
+strike, this model prices the TERMINAL crossing — the model probability
+is a conservative lower bound (recorded verbatim in each row's
+inputs.model_basis).
 """
 
 from __future__ import annotations
@@ -24,6 +33,31 @@ from typing import Optional
 
 UNIT_SECONDS = 300.0  # 5-minute model unit
 MIN_REMAINING = 180.0  # skip windows closing in under 3 minutes
+SECONDS_PER_YEAR = 365.0 * 86400.0  # GBM time unit
+UNITS_PER_YEAR = SECONDS_PER_YEAR / UNIT_SECONDS  # 105,120 five-min units
+
+
+def annualize_stats(sigma_unit: Optional[float], drift_unit: Optional[float]):
+    """(σ_annual, drift_annual) from 5-minute unit stats.
+
+    σ scales with √time (diffusion), drift with time. None on missing or
+    non-positive σ — the same honesty rule the pricing functions apply.
+    """
+    if sigma_unit is None or sigma_unit <= 0:
+        return None
+    drift = drift_unit if drift_unit is not None else 0.0
+    return (sigma_unit * math.sqrt(UNITS_PER_YEAR), drift * UNITS_PER_YEAR)
+
+
+def years_from_seconds(seconds) -> Optional[float]:
+    """Fractional years for the GBM time input (None on non-positive/junk)."""
+    try:
+        s = float(seconds)
+    except (TypeError, ValueError):
+        return None
+    if s <= 0:
+        return None
+    return s / SECONDS_PER_YEAR
 
 
 def _phi(x: float) -> float:

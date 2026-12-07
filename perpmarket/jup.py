@@ -8,7 +8,11 @@ to the exact request that produced it.
 
 Verified against the live API on 2026-12-07 (see reports/ and CHANGELOG):
 - GET /events?filter=live&category=crypto&includeMarkets=true is the only
-  filter combination this build relies on; other filter values return 400.
+  filter combination the Up/Down screener relies on; other filter values
+  return 400.
+- GET /events?category=crypto&tag=hit-price returns the strike-ladder
+  (hit-price) series — the daily event is NOT returned by filter=live
+  (verified live 2026-12-07), so the GBM screener fetches it by tag.
 - GET /markets/{marketId} returns a market even after it closed, including
   `status` ("open"/"closed") and `result` ("yes"/"no"/null) — this is the
   resolution source for the outcome evaluation (eval.py). `result` stays
@@ -114,6 +118,22 @@ class JupClient:
                 "includeMarkets": "true" if include_markets else "false",
             },
             note="live crypto events",
+        )
+        return data.get("data", []) or []
+
+    def strike_events(self) -> list:
+        """Strike-style (hit-price) crypto events with threshold ladders.
+
+        Verified live 2026-12-07: the daily/weekly/monthly/yearly
+        'What price will X hit ...' series is NOT returned by filter=live
+        (the daily event is not flagged live), so the screener fetches it
+        by tag instead. Markets carry threshold titles like '↑ 48,000' /
+        '↓ 43,000' (parsed by screen.parse_threshold_title).
+        """
+        data = self.get(
+            "/events",
+            params={"category": "crypto", "tag": "hit-price"},
+            note="hit-price (strike ladder) events",
         )
         return data.get("data", []) or []
 
