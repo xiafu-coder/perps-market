@@ -5,6 +5,18 @@ here to one call per 2.0 s); an optional key is honored via the JUP_API_KEY
 env var (sent as x-api-key). Prices are micro-USD: buyYesPriceUsd 850000
 means $0.85. Every call is logged so each number in a report can be traced
 to the exact request that produced it.
+
+Verified against the live API on 2026-12-07 (see reports/ and CHANGELOG):
+- GET /events?filter=live&category=crypto&includeMarkets=true is the only
+  filter combination this build relies on; other filter values return 400.
+- GET /markets/{marketId} returns a market even after it closed, including
+  `status` ("open"/"closed") and `result` ("yes"/"no"/null) — this is the
+  resolution source for the outcome evaluation (eval.py). `result` stays
+  null until the provider settles; only "yes"/"no" counts as resolved.
+- GET /orderbook/{marketId} returns {"yes": [[price_cents, shares], ...],
+  "no": [...], "yes_dollars": [[price_str, shares], ...], "no_dollars":
+  [...]} with 1-cent price levels sorted ascending. Best bid = highest
+  price, not the first row.
 """
 
 from __future__ import annotations
@@ -22,6 +34,12 @@ BASE_URL = os.environ.get(
 RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 
 MICRO = 1_000_000  # micro-USD -> USD
+
+# YES-side price bands (in cents) used for depth reporting. The orderbook
+# endpoint exposes per-price-level share sizes, so depth within explicit
+# bands is computable from the documented structure. NO-side levels live in
+# their own (NO) price space and are banded by their own price.
+PRICE_BANDS = ((0, 10), (10, 25), (25, 50), (50, 75), (75, 100))
 
 
 @dataclass
@@ -99,6 +117,14 @@ class JupClient:
         )
         return data.get("data", []) or []
 
+    def market(self, market_id: str) -> Optional[dict]:
+        """One market by id — also works for closed markets, where `result`
+        ("yes"/"no"/null) carries the settled outcome. None on HTTP error."""
+        try:
+            return self.get(f"/markets/{market_id}", note="market detail/resolution")
+        except requests.HTTPError:
+            return None
+
     def orderbook(self, market_id: str) -> Optional[dict]:
         """{"yes": [[price_cents, shares], ...], "no": [[price_cents, shares], ...]}"""
         try:
@@ -124,7 +150,13 @@ class JupClient:
 
 
 def yes_price_usd(market: dict) -> Optional[float]:
-    """buyYesPriceUsd in micro-USD -> dollars (None when missing/zero-book)."""
+    """buyYesPriceUsd in micro-USD -> dollars (None when missing/zero-book).
+
+    Semantics note (verified 2026-12-07): this is Jupiter's quoted price to
+    BUY the YES outcome — a quote, not an orderbook mid. The screener labels
+    every use of it as the reference quote; the orderbook bid/ask/mid are
+    reported separately and never merged into this number.
+    """
     px = ((market.get("pricing") or {}).get("buyYesPriceUsd")) or 0
     try:
         px = float(px)
@@ -135,20 +167,62 @@ def yes_price_usd(market: dict) -> Optional[float]:
     return px / MICRO
 
 
-def orderbook_summary(book: Optional[dict]) -> Optional[dict]:
-    """Best yes bid / implied yes ask (100 - best no bid) in cents + mid."""
-    if not book:
-        return None
+def _clean_levels(levels) -> list:
+    """[(price_cents, shares)] with non-numeric/junk entries dropped."""
+    out = []
+    if not isinstance(levels, list):
+        return out
+    for lv in levels:
+        if not isinstance(lv, (list, tuple)) or len(lv) < 2:
+            continue
+        try:
+            p, s = float(lv[0]), float(lv[1])
+        except (TypeError, ValueError):
+            continue
+        if p < 0 or p > 100 or s < 0:
+            continue
+        out.append((p, s))
+    return out
 
-    def best(side):
-        levels = book.get(side) or []
-        prices = [float(p) for p, _ in levels if p is not None]
-        return max(prices) if prices else None
 
-    yes_bid = best("yes")
-    no_bid = best("no")
-    if yes_bid is None:
+def depth_by_band(levels, bands=PRICE_BANDS) -> dict:
+    """Share-size sum per explicit price band (cents). Empty band -> 0.0."""
+    out = {f"{lo}-{hi}c": 0.0 for lo, hi in bands}
+    for p, s in _clean_levels(levels):
+        for lo, hi in bands:
+            if lo <= p < hi:
+                out[f"{lo}-{hi}c"] += s
+                break
+    return out
+
+
+def orderbook_summary(book) -> Optional[dict]:
+    """Best YES bid / implied YES ask / mid / spread in cents + depth bands.
+
+    One-sided and malformed books are reported honestly: each side without
+    clean levels yields None for every value that depends on it, and
+    `one_sided` is True. An implied YES ask (100 − best NO bid) and the
+    quoted buyYesPriceUsd are different mechanisms — they are never merged
+    here. A negative spread means the book is crossed; the raw value is
+    reported as-is, not silently fixed.
+    """
+    if not isinstance(book, dict):
         return None
+    yes = _clean_levels(book.get("yes"))
+    no = _clean_levels(book.get("no"))
+    if not yes and not no:
+        return None
+    yes_bid = max((p for p, _ in yes), default=None)
+    no_bid = max((p for p, _ in no), default=None)
     ask = 100.0 - no_bid if no_bid is not None else None
-    mid = (yes_bid + ask) / 2 if ask is not None else None
-    return {"yes_bid_cents": yes_bid, "implied_yes_ask_cents": ask, "mid_cents": mid}
+    mid = (yes_bid + ask) / 2 if (yes_bid is not None and ask is not None) else None
+    spread = (ask - yes_bid) if (yes_bid is not None and ask is not None) else None
+    return {
+        "yes_bid_cents": yes_bid,
+        "implied_yes_ask_cents": ask,
+        "mid_cents": mid,
+        "spread_cents": spread,
+        "one_sided": not (yes and no),
+        "yes_depth_by_band": depth_by_band(yes),
+        "no_depth_by_band": depth_by_band(no),
+    }

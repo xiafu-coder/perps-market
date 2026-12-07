@@ -6,9 +6,15 @@ Rules preserved from the D1 build notes:
   comes from the event tags ("5m" -> 300 s, "15m" -> 900 s).
 - windows with remaining < the min_remaining threshold (default
   fair.MIN_REMAINING = 180 s) are skipped;
-- edge = fair − market_yes (micro-USD prices from Jupiter);
-- liquidity proxy = event volume24hr (Jupiter does not expose per-market
-  liquidity on this endpoint); ranking uses |edge| × liquidity_proxy;
+- edge = model fair − reference quote. The reference quote is Jupiter's
+  buyYesPriceUsd (the quoted price to BUY the YES outcome) — a specific
+  quote field, not an orderbook mid. Positive edge is a model-vs-quote
+  discrepancy, NOT an executable return: fees, spread, slippage and depth
+  are not modelled here.
+- ranking weight is the EVENT's 24h traded volume — an activity/attention
+  proxy. It is NOT liquidity and NOT orderbook depth; the two concepts are
+  kept separate everywhere (orderbook depth, when fetched, is reported in
+  explicit price bands alongside, never substituted).
 - every produced row keeps the raw inputs so the report can attribute each
   number to its endpoint.
 """
@@ -20,11 +26,16 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from . import __version__ as PKG_VERSION
 from . import cg as cgmod
 from . import fair
 from . import jup as jupmod
 
 DURATIONS = {"5m": 300, "15m": 900}
+
+# The quote every edge number is measured against. Kept as an explicit
+# constant so snapshots and reports can carry it (attribution rule).
+REFERENCE_QUOTE = "buyYesPriceUsd (Jupiter YES buy quote, micro-USD -> USD)"
 
 
 @dataclass
@@ -32,32 +43,44 @@ class Row:
     event_id: str
     title: str
     market_id: str
-    outcome: str          # "Up" / "Down"
+    outcome: str          # "Up" / "Down" — the market's YES side
     duration_s: Optional[int]
     remaining_s: Optional[float]
-    market_yes: Optional[float]     # dollars, from Jupiter buyYesPriceUsd
-    fair_yes: Optional[float]       # model probability
-    edge: Optional[float]           # fair - market
-    liquidity_proxy: Optional[float]  # event volume24hr
+    close_ts: Optional[float]
+    market_yes: Optional[float]     # reference quote, dollars (buyYesPriceUsd)
+    fair_yes: Optional[float]       # model probability of this outcome winning
+    edge: Optional[float]           # fair − reference quote (discrepancy)
+    volume24h_usd: Optional[float]  # EVENT 24h volume — activity proxy, NOT liquidity
     model: str = "updown"           # or "gbm" / "none"
     note: str = ""
     inputs: dict = field(default_factory=dict)  # attribution payload
+    reference_quote: str = REFERENCE_QUOTE
+    book: Optional[dict] = None     # orderbook summary (bid/ask/mid/spread/depth bands)
+    book_note: str = ""             # why a book is missing, when it is
 
     def as_snapshot(self) -> dict:
+        """Schema v2 snapshot record (the input of the evaluation pipeline)."""
         return {
+            "schema": 2,
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "kind": "snapshot",
+            "eventId": self.event_id,
             "marketId": self.market_id,
             "event": self.title,
             "outcome": self.outcome,
             "duration_s": self.duration_s,
             "remaining_s": round(self.remaining_s, 1) if self.remaining_s is not None else None,
+            "closeTime": self.close_ts,
+            "reference_quote": self.reference_quote,
             "market_yes": round(self.market_yes, 6) if self.market_yes is not None else None,
             "fair_yes": round(self.fair_yes, 6) if self.fair_yes is not None else None,
             "edge": round(self.edge, 6) if self.edge is not None else None,
-            "volume24h": self.liquidity_proxy,
+            "volume24h": self.volume24h_usd,
             "model": self.model,
+            "model_version": PKG_VERSION,
             "note": self.note,
+            "book": self.book,
+            "book_note": self.book_note,
             "inputs": self.inputs,
         }
 
@@ -143,10 +166,11 @@ def screen(events: list, cgc: cgmod.CoinGeckoClient, limit: int = 12, cache: Opt
                 outcome=outcome,
                 duration_s=parsed["duration_s"],
                 remaining_s=remaining,
+                close_ts=float(close_ts) if close_ts is not None else None,
                 market_yes=market_yes,
                 fair_yes=None,
                 edge=None,
-                liquidity_proxy=parsed["volume24h"],
+                volume24h_usd=parsed["volume24h"],
             )
             # fair value only for Up/Down windows with enough time left
             if remaining is not None and remaining < min_remaining:
@@ -229,6 +253,9 @@ def screen(events: list, cgc: cgmod.CoinGeckoClient, limit: int = 12, cache: Opt
                         p_up = fair.up_probability(
                             realized, spot, remaining, stats["std_ret"], stats["mean_ret"]
                         )
+                        # Down is the complementary outcome of the same window:
+                        # its fair probability is exactly 1 − P(up) (regression-
+                        # tested — never an independent draw).
                         row.fair_yes = p_up if outcome == "Up" else (
                             1.0 - p_up if p_up is not None else None
                         )
@@ -251,8 +278,53 @@ def screen(events: list, cgc: cgmod.CoinGeckoClient, limit: int = 12, cache: Opt
     return rows, coin_cache
 
 
+def attach_orderbooks(rows: list, jc, top: int = 6, deadline_s: float = 20.0) -> list:
+    """Fetch live orderbooks for the top priced candidates, within a budget.
+
+    Books are fetched only for rows that already carry a fair value AND a
+    reference quote — a book cannot add information to a row we could not
+    price. The 0.5 rps throttle and the wall-clock deadline bound the cost;
+    rows past the limit/deadline keep an explicit deferred note. Any failure
+    degrades to an explicit unavailable note — levels are never invented.
+    """
+    t0 = time.monotonic()
+    fetched = 0
+    for r in rows:
+        if r.fair_yes is None or r.market_yes is None or not r.market_id:
+            continue  # nothing to compare the book against; leave untouched
+        if fetched >= top or time.monotonic() - t0 > deadline_s:
+            if not r.book_note:
+                r.book_note = "book deferred: candidate limit/wall-clock budget"
+            continue
+        try:
+            raw = jc.orderbook(r.market_id)
+        except Exception as exc:
+            r.book_note = f"book unavailable: {exc}"
+            continue
+        fetched += 1
+        if raw is None:
+            # jup.orderbook() returns None on an HTTP error — no book exists
+            r.book_note = "book unavailable: no response (HTTP error)"
+            continue
+        summary = jupmod.orderbook_summary(raw)
+        if summary is None:
+            r.book_note = "book unavailable: empty or malformed book"
+            continue
+        r.book = summary
+        if summary.get("one_sided"):
+            r.book_note = "book one-sided: missing side reported as null"
+    return rows
+
+
 def rank(rows: list) -> list:
-    """Sort by |edge| × liquidity proxy (None-safe), best signal first."""
+    """Sort by |edge| × 24h event volume (None-safe), best signal first.
+
+    The volume here is the EVENT's 24h traded volume — an activity proxy
+    used to surface discrepancies on markets people actually trade. It is
+    explicitly NOT liquidity and NOT orderbook depth; the fetched orderbook
+    (spread + depth bands) is reported per row instead of being folded into
+    this ranking.
+    """
 
     def _f(v):
         try:
@@ -262,6 +334,6 @@ def rank(rows: list) -> list:
 
     def key(r: Row):
         edge = abs(r.edge) if r.edge is not None else 0.0
-        return edge * _f(r.liquidity_proxy)
+        return edge * _f(r.volume24h_usd)
 
     return sorted(rows, key=key, reverse=True)
