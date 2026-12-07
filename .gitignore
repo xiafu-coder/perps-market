@@ -1,3 +1,4 @@
 reports/cg_cache.json
+reports/resolutions.json
 __pycache__/
 *.pyc

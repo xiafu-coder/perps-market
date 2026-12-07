@@ -5,12 +5,29 @@ Run: python -m unittest discover -s tests -v
 
 from __future__ import annotations
 
+import time
 import unittest
 
 from perpmarket import cg as cgmod
 from perpmarket import fair
 from perpmarket import jup as jupmod
 from perpmarket import screen as scr
+
+
+class FakeCG:
+    """Duck-typed CoinGeckoClient: deterministic series + spot, no network."""
+
+    def __init__(self):
+        self.log = []
+
+    def five_min_series(self, coin_id, days=1):
+        return [[i * 300000, 100.0 + i] for i in range(20)]
+
+    def spot(self, coin_id):
+        return 100.0
+
+    def last_series_price(self, series):
+        return 100.0
 
 
 class FairModelTests(unittest.TestCase):
@@ -44,6 +61,42 @@ class FairModelTests(unittest.TestCase):
         self.assertIsNone(fair.gbm_probability(None, 100.0, 1.0, 0.3))
 
 
+class DownComplementTests(unittest.TestCase):
+    """Regression: Down's fair is exactly 1 − P(up) of the same window."""
+
+    def _event(self, offset_s=600):
+        close = time.time() + offset_s
+        return {
+            "eventId": "E1",
+            "tags": ["crypto", "15m"],
+            "metadata": {"title": "Bitcoin Up or Down - December 7"},
+            "markets": [
+                {"marketId": "M-up", "title": "Up", "closeTime": close,
+                 "pricing": {"buyYesPriceUsd": 500000}},
+                {"marketId": "M-down", "title": "Down", "closeTime": close,
+                 "pricing": {"buyYesPriceUsd": 500000}},
+            ],
+        }
+
+    def test_down_fair_is_complement_of_up(self):
+        rows, _ = scr.screen([self._event()], FakeCG(), limit=4)
+        up = next(r for r in rows if r.outcome == "Up")
+        down = next(r for r in rows if r.outcome == "Down")
+        self.assertIsNotNone(up.fair_yes)
+        self.assertAlmostEqual(up.fair_yes + down.fair_yes, 1.0, places=9)
+
+    def test_down_edge_uses_its_own_quote(self):
+        # Down quoted at 0.4 -> down edge = (1 - p_up) - 0.4
+        close = time.time() + 600
+        ev = self._event()
+        ev["markets"][1]["pricing"] = {"buyYesPriceUsd": 400000}
+        rows, _ = scr.screen([ev], FakeCG(), limit=4)
+        up = next(r for r in rows if r.outcome == "Up")
+        down = next(r for r in rows if r.outcome == "Down")
+        self.assertAlmostEqual(down.fair_yes - down.market_yes, down.edge, places=9)
+        self.assertAlmostEqual(down.fair_yes, 1.0 - up.fair_yes, places=9)
+
+
 class JupParseTests(unittest.TestCase):
     def test_micro_usd_price(self):
         self.assertAlmostEqual(
@@ -58,6 +111,42 @@ class JupParseTests(unittest.TestCase):
         self.assertEqual(s["yes_bid_cents"], 17)
         self.assertEqual(s["implied_yes_ask_cents"], 8)
         self.assertEqual(s["mid_cents"], 12.5)
+        self.assertEqual(s["spread_cents"], -9)  # crossed book: raw, not fixed
+        self.assertFalse(s["one_sided"])
+
+    def test_orderbook_summary_one_sided_yes(self):
+        s = jupmod.orderbook_summary({"yes": [[17, 100.0]], "no": []})
+        self.assertEqual(s["yes_bid_cents"], 17)
+        self.assertIsNone(s["implied_yes_ask_cents"])
+        self.assertIsNone(s["mid_cents"])
+        self.assertIsNone(s["spread_cents"])
+        self.assertTrue(s["one_sided"])
+
+    def test_orderbook_summary_one_sided_no(self):
+        s = jupmod.orderbook_summary({"yes": [], "no": [[92, 50.0]]})
+        self.assertIsNone(s["yes_bid_cents"])
+        self.assertEqual(s["implied_yes_ask_cents"], 8)
+        self.assertIsNone(s["mid_cents"])
+        self.assertTrue(s["one_sided"])
+
+    def test_orderbook_summary_empty_and_malformed(self):
+        self.assertIsNone(jupmod.orderbook_summary(None))
+        self.assertIsNone(jupmod.orderbook_summary({}))
+        self.assertIsNone(jupmod.orderbook_summary({"yes": "junk", "no": "junk"}))
+        # junk levels are dropped, the clean NO side still reports one-sided
+        s = jupmod.orderbook_summary({"yes": [["x", 1], [None, 2]], "no": [[3, 3]]})
+        self.assertIsNone(s["yes_bid_cents"])
+        self.assertEqual(s["implied_yes_ask_cents"], 97)
+        self.assertTrue(s["one_sided"])
+
+    def test_depth_by_band(self):
+        levels = [[5, 100.0], [12, 50.0], [30, 20.0], [60, 10.0], [80, 5.0], [105, 999]]
+        d = jupmod.depth_by_band(levels)
+        self.assertEqual(d["0-10c"], 100.0)
+        self.assertEqual(d["10-25c"], 50.0)
+        self.assertEqual(d["25-50c"], 20.0)
+        self.assertEqual(d["50-75c"], 10.0)
+        self.assertEqual(d["75-100c"], 5.0)  # 105c level dropped by _clean_levels
 
 
 class ScreenTests(unittest.TestCase):

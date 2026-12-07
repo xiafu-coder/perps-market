@@ -1,17 +1,10 @@
-"""Offline regression tests for the 2026-12-07 external audit findings:
-
-1. perpmarket.cg.CallRecord.as_line() referenced self.base_url, a field the
-   dataclass never had. Every successful CoinGecko call appended such a
-   record to cgc.log, and do_scan() renders the whole log into the report
-   appendix — so the report crashed with AttributeError exactly when
-   CoinGecko data had actually been fetched.
-2. The CLI accepted --min-remaining, but cli._collect() never passed it to
-   screen(); the screener silently used the fair.MIN_REMAINING constant
-   (180 s), so e.g. `scan --min-remaining 300` changed nothing.
+"""Offline regression tests: audit fixes + v0.3 orderbook/volume semantics.
 
 Run: python -m unittest discover -s tests -v   (no network, no API key)
 """
 
+import dataclasses
+import json
 import time
 import unittest
 from unittest import mock
@@ -162,6 +155,126 @@ class CallRecordBaseUrlTests(unittest.TestCase):
             fetched_at="2026-12-07 00:00:00 UTC",
         )
         self.assertIn("`GET /x`", rec.as_line())
+
+
+class VolumeIsNotLiquidityTests(unittest.TestCase):
+    """v0.3: event volume is an activity proxy and must never be labeled
+    liquidity anywhere in the data model or the report."""
+
+    def test_row_model_has_no_liquidity_field(self):
+        fields = [f.name for f in dataclasses.fields(scr.Row)]
+        self.assertFalse(
+            any("liquidity" in f for f in fields),
+            f"Row still carries a liquidity-named field: {fields}",
+        )
+        self.assertIn("volume24h_usd", fields)
+
+    def test_snapshot_carries_volume24h_never_liquidity(self):
+        rows, _ = scr.screen([make_event(400)], FakeCG(), limit=2)
+        snap = rows[0].as_snapshot()
+        self.assertIn("volume24h", snap)
+        self.assertNotIn("liquidity", json.dumps(snap).lower())
+        self.assertEqual(snap["reference_quote"], scr.REFERENCE_QUOTE)
+        self.assertIn("buyYesPriceUsd", snap["reference_quote"])
+
+    def test_rank_keeps_volume_semantics(self):
+        """Same edge, different volume: higher event volume ranks first —
+        and the ordering must NOT silently depend on a 'liquidity' input."""
+        rows, _ = scr.screen([make_event(400)], FakeCG(), limit=2)
+        for r in rows:
+            r.fair_yes, r.market_yes = 0.6, 0.4
+            r.edge = 0.2
+        rows[0].volume24h_usd = 10.0
+        rows[1].volume24h_usd = 99999.0
+        ranked = scr.rank(rows)
+        self.assertIs(ranked[0], rows[1])
+
+
+class OrderbookWiringTests(unittest.TestCase):
+    """v0.3: the orderbook must actually reach rows — with honest
+    degradation for empty / one-sided / malformed books."""
+
+    def _priced_rows(self):
+        rows, _ = scr.screen([make_event(400)], FakeCG(), limit=2)
+        for r in rows:
+            self.assertIsNotNone(r.fair_yes)
+        return rows
+
+    class FakeJup:
+        def __init__(self, book):
+            self._book = book
+            self.calls = []
+
+        def orderbook(self, market_id):
+            self.calls.append(market_id)
+            return self._book
+
+    NORMAL_BOOK = {
+        "yes": [[30, 100.0], [35, 40.0]],
+        "no": [[60, 10.0], [65, 20.0]],
+    }
+
+    def test_normal_book_attaches_bid_ask_spread_depth(self):
+        jc = self.FakeJup(self.NORMAL_BOOK)
+        rows = scr.attach_orderbooks(self._priced_rows(), jc, top=2)
+        for r in rows:
+            self.assertIsNotNone(r.book)
+            self.assertEqual(r.book["yes_bid_cents"], 35)
+            self.assertEqual(r.book["implied_yes_ask_cents"], 35)
+            self.assertEqual(r.book["spread_cents"], 0)
+            self.assertIn("yes_depth_by_band", r.book)
+            self.assertEqual(r.book["yes_depth_by_band"]["25-50c"], 140.0)
+            self.assertEqual(r.book_note, "")
+
+    def test_empty_book_reports_unavailable(self):
+        jc = self.FakeJup(None)
+        rows = scr.attach_orderbooks(self._priced_rows(), jc, top=2)
+        for r in rows:
+            self.assertIsNone(r.book)
+            self.assertEqual(r.book_note, "book unavailable: no response (HTTP error)")
+
+    def test_malformed_book_reports_unavailable(self):
+        jc = self.FakeJup({"yes": [["x", "y"]], "no": 42})
+        rows = scr.attach_orderbooks(self._priced_rows(), jc, top=2)
+        for r in rows:
+            self.assertIsNone(r.book)
+            self.assertIn("unavailable", r.book_note)
+
+    def test_one_sided_book_reports_missing_side(self):
+        jc = self.FakeJup({"yes": [[30, 100.0]], "no": []})
+        rows = scr.attach_orderbooks(self._priced_rows(), jc, top=2)
+        for r in rows:
+            self.assertIsNotNone(r.book)
+            self.assertTrue(r.book["one_sided"])
+            self.assertIsNone(r.book["implied_yes_ask_cents"])
+            self.assertIn("one-sided", r.book_note)
+
+    def test_unpriced_rows_never_trigger_book_calls(self):
+        jc = self.FakeJup(self.NORMAL_BOOK)
+        rows, _ = scr.screen([make_event(100)], FakeCG(), limit=4)  # <180s → no fair
+        for r in rows:
+            self.assertIsNone(r.fair_yes)
+        scr.attach_orderbooks(rows, jc, top=5)
+        self.assertEqual(jc.calls, [])
+
+    def test_budget_defers_remaining_candidates(self):
+        jc = self.FakeJup(self.NORMAL_BOOK)
+        rows = self._priced_rows()
+        scr.attach_orderbooks(rows, jc, top=1, deadline_s=0.0)
+        fetched = [r for r in rows if r.book is not None]
+        self.assertLessEqual(len(fetched), 1)
+        deferred = [r for r in rows if "deferred" in r.book_note]
+        self.assertTrue(deferred)
+
+    def test_book_exception_degrades(self):
+        class BoomJup:
+            def orderbook(self, market_id):
+                raise RuntimeError("boom")
+
+        rows = scr.attach_orderbooks(self._priced_rows(), BoomJup(), top=2)
+        for r in rows:
+            self.assertIsNone(r.book)
+            self.assertIn("unavailable", r.book_note)
 
 
 if __name__ == "__main__":
