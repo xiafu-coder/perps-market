@@ -20,13 +20,26 @@ GET requests only.
 
 - Reads **live crypto prediction markets** from the Jupiter Prediction API
   (`https://api.jup.ag/prediction/v1`, 0.5 rps without a key) — the Polymarket
-  5m/15m «Up or Down» series for BTC/ETH/SOL/DOGE/XRP/HYPE and others.
+  5m/15m «Up or Down» series for BTC/ETH/SOL/DOGE/XRP/HYPE and others, plus
+  the **strike-ladder (hit-price) series** ("What price will Bitcoin hit on
+  December 6?" — markets titled `↑ 48,000` / `↓ 43,000`), which the live
+  filter does not return and is fetched by tag instead.
 - Pulls **realized volatility and drift** from CoinGecko market charts
   (5-minute log returns, days=1) and the **fresh spot price**.
 - Computes the fair probability that the window closes up:
   `P(up) = Φ((realized + drift·T′) / (σ·√T′))`, unit = 5 minutes,
   where `realized = ln(px_now / px_window_open)`. The **Down** market's
   fair is exactly `1 − P(up)` (regression-tested).
+- Prices **strike ladders** with GBM: `P(S_T ≥ K) = Φ((ln(S/K) − σ²T/2) /
+  (σ√T))` for `↑ K` markets and `1 − P(S_T ≥ K)` for `↓ K`, with σ
+  annualized from the same CoinGecko 5-minute stats (√105,120 scaling) and
+  **r = 0** — the 24h momentum estimate is deliberately NOT extrapolated
+  over multi-day horizons (a live run that extrapolated it priced
+  `↓ 40,000` at 0.000 against a 0.411 quote; the exclusion is recorded in
+  every row's inputs). These markets resolve on an intraday **touch** of
+  the strike while the model prices the **terminal** crossing — so the
+  model probability is a conservative lower bound, stated in every record
+  (`inputs.model_basis`) and measurable by the evaluation.
 - Treats the market price as what it is: Jupiter's `buyYesPriceUsd` — the
   **quoted price to BUY the YES outcome**. The model-vs-quote difference is
   reported as a **discrepancy**, not as an executable opportunity.
@@ -71,19 +84,24 @@ are produced anywhere, by design.
   (`days=1`). This ignores volatility clustering and regime shifts — when
   the market shifts regime mid-window, the model is wrong on purpose-time,
   and the evaluation is there to show it.
-- Drift is included as estimated (momentum carried forward); the
-  momentum-bias hypothesis below exists precisely because this choice is
-  testable, not assumed.
+- Drift is included as estimated (momentum carried forward) for the 5m/15m
+  windows, whose horizon is minutes; the momentum-bias hypothesis below
+  exists precisely because this choice is testable, not assumed. The GBM
+  strike path uses r = 0 instead — the same momentum estimate is NOT
+  extrapolated over multi-day horizons.
 - The window start is `closeTime − duration` (from event tags `5m`/`15m`);
   `market.openTime` is the market **creation** time (~24h ago) and is never
   used as the price-window start (a known trap, documented in D1 notes).
 - Windows closing in **< 180 s** are skipped: CoinGecko's 5-minute
   granularity gives no signal in the last 3 minutes.
-- **GBM model** (`fair.gbm_probability`, log-normal `P(S ≥ K)` for
-  strike-style markets) exists in the codebase but is **NOT wired into this
-  screener's path** — the 5m/15m Up/Down series uses the up/down window
-  model only. It is a ready integration point for strike-style series, not
-  a current screening path.
+- **GBM model** (`fair.gbm_probability`, log-normal `P(S ≥ K)`) is **wired
+  into the screener since v0.4.0** for the strike-ladder series
+  (`screen.screen_strike`): σ is annualized from the 5-minute stats,
+  r = 0, and only open/unresolved markets with parseable `↑/↓ K` titles
+  are priced — anything else is skipped or carries an explicit note.
+  The 5m/15m Up/Down series keeps the up/down window model; the two paths
+  share one CoinGecko cache and one wall-clock budget, and are reported
+  (and evaluated) as separate model families.
 
 ## Data freshness
 
@@ -110,6 +128,8 @@ are produced anywhere, by design.
   reliability tables **with counts**, against two baselines: the market
   quote at prediction time, and a constant 0.5. Comparing against the
   market baseline is the point — beating 0.5 alone means nothing.
+  Since v0.4.0 the log mixes model families (updown / gbm); the report
+  adds per-model rows so a pooled number is never the only view.
 - Guards: invalid probabilities are excluded (never clipped into truth);
   predictions stamped after closeTime are dropped (no look-ahead);
   unresolved markets stay unresolved — nothing is guessed.
@@ -123,6 +143,12 @@ are produced anywhere, by design.
 - The discrepancy is **not** an expected return: fees, spread, slippage and
   depth-at-size are not modelled, and `buyYesPriceUsd` is a quote, not a
   fill. Execution analysis is out of scope by design.
+- GBM strike rows price the **terminal** crossing; the resolution pays on
+  an intraday **touch**, so the model is a systematic lower bound on the
+  touch probability — direction stated, size measured by the eval.
+- The strike series' `volume24hr` values look cumulative rather than
+  24h-sized (provider field semantics); volume stays an unlabeled-activity
+  proxy either way and is never used as liquidity.
 - Resolved outcomes come from the same provider that runs the market; a
   disputed resolution would be invisible to this pipeline.
 - CoinGecko datacenter rate limits make some runs degraded (explicit
@@ -137,7 +163,7 @@ are produced anywhere, by design.
 
 ```bash
 pip install -r requirements.txt
-python -m unittest discover -s tests -v          # 55 offline tests, no network
+python -m unittest discover -s tests -v          # 82 offline tests, no network
 python -m perpmarket scan --top 6                # live screen, needs internet only
 python -m perpmarket watch --limit 12            # one snapshot cycle
 python -m perpmarket eval --resolve              # evaluation over your watch log
@@ -147,9 +173,12 @@ python -m perpmarket eval --resolve              # evaluation over your watch lo
 - Every number in a `scan` report is attributed: per-market inputs block
   (coin, spot + its source, window-open price, realized return, σ/drift)
   and a full API-call appendix (endpoint, status, latency, timestamp).
-- Evidence artifacts from the 2026-12-07 live run are committed:
-  `reports/scan-20261207-031833.md` (orderbook columns, 429 warning) and
-  `reports/eval-2026-12-07.md` (resolved-sample report, metrics withheld below min_n).
+- Evidence artifacts from the 2026-12-07 live runs are committed:
+  `reports/scan-20261207-031833.md` (orderbook columns, 429 warning),
+  `reports/eval-2026-12-07.md` + `eval-2026-12-07.json` (resolved-sample
+  report, metrics withheld below min_n), and
+  `reports/scan-20261207-045134.md` (v0.4.0 GBM strike rows with r=0 fix,
+  books + full attribution).
 
 ## D1 validation (preserved from the original build, 2026-12-04)
 

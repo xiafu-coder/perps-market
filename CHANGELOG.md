@@ -4,6 +4,48 @@ All notable changes. Dates are UTC. The project follows honesty-first
 reporting: only changes that actually landed and passed the offline suite
 are listed, and every claim links to a reproducible artifact.
 
+## 0.4.0 — 2026-12-07 — GBM strike ladders wired into the screener
+
+- **Strike-ladder markets are now priced** (`screen.screen_strike`,
+  `jup.strike_events`): the hit-price series ("What price will Bitcoin hit
+  on December 6?" etc.) is fetched via
+  `GET /events?category=crypto&tag=hit-price` — verified live 2026-12-07:
+  the daily event is NOT returned by `filter=live`, so the Up/Down screener
+  never saw it. Markets titled `↑ 48,000` / `↓ 43,000` (USD, comma-grouped)
+  resolve YES iff ANY Binance 1-minute candle High (resp. Low) crosses the
+  titled price during the day (per `rulesPrimary`).
+- **Fair value**: terminal-crossing GBM `P(S_T ≥ K)` (resp. `1 −` that for
+  ↓) with σ annualized from the same CoinGecko 5-minute stats the Up/Down
+  model uses (`fair.annualize_stats`, √105,120 scaling). **r = 0** — the
+  first live run (04:49 UTC) extrapolated the 24h momentum drift
+  (drift5m 0.000242 → drift_annual ≈ 25.5) and priced `↓ 40,000` at 0.000
+  against a 0.411 quote; the drift is now excluded from multi-day horizons
+  and the exclusion is recorded in the row inputs (`r_annual: 0.0`,
+  `model_basis`). After the fix: fair 0.290 vs quote 0.411.
+- **Touch vs terminal, stated plainly**: the resolution counts an intraday
+  TOUCH, the model prices the TERMINAL crossing — since terminal ≥ K
+  implies touch ≥ K, the model probability is a conservative LOWER bound
+  (recorded verbatim in `inputs.model_basis`; the eval measures it).
+- Honesty guards preserved: only OPEN, unresolved markets produce rows;
+  non-threshold titles are skipped (documented shape or nothing); coins
+  outside COIN_MAP keep an explicit `no coin map` note; the wall-clock CG
+  budget is shared by both screener paths (`t0`), and a deferred/error
+  entry is no longer reused as a cache hit (it used to surface later as a
+  misleading `not enough CG history` note). Strike rows are capped
+  separately (`--strike-limit`, default 6) so the two series cannot crowd
+  each other out.
+- **Eval by-model split**: the watch log now mixes model families; the
+  report adds `model fair, <model>` rows (updown / gbm) next to the
+  horizon split, so a pooled Brier number is never the only view.
+  Watch summaries carry `strike_note` (explicit degradation when the
+  strike fetch fails) and `gbm_rows`.
+- Scan report: `Model` column (`updown` / `gbm` / `none`), GBM methodology
+  line in the header, explicit warning when the strike series fetch fails.
+- Tests: 55 → 82, all offline (no network, no keys). Live smoke 2026-12-07
+  04:51 UTC: `reports/scan-20261207-045134.md` (gbm rows with books + full
+  attribution); `watch` cycle appended 4 GBM snapshots (WATCH_OK /
+  DATA_OK, `gbm_rows: 4`).
+
 ## 0.3.0 — 2026-12-07 — orderbook, quote semantics, outcome evaluation
 
 Engineering upgrade before the hackathon submission deadline. No product
