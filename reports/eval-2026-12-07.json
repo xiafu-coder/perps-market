@@ -1,0 +1,251 @@
+{
+ "generated_at": "2026-12-07T03:20:07Z",
+ "min_n": 20,
+ "records": [
+  {
+   "marketId": "POLY-7612725-1",
+   "outcome": "Down",
+   "duration_s": 900,
+   "ts": "2026-12-06T17:50:09Z",
+   "closeTime": 1796580036.8,
+   "p": 0.557268,
+   "q": 0.76,
+   "y": 1,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7612782-0",
+   "outcome": "Up",
+   "duration_s": 300,
+   "ts": "2026-12-06T17:52:13Z",
+   "closeTime": 1796579751.7,
+   "p": 0.377146,
+   "q": 0.57,
+   "y": 1,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7612782-1",
+   "outcome": "Down",
+   "duration_s": 300,
+   "ts": "2026-12-06T17:52:13Z",
+   "closeTime": 1796579751.7,
+   "p": 0.622854,
+   "q": 0.46,
+   "y": 0,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7613668-0",
+   "outcome": "Up",
+   "duration_s": 300,
+   "ts": "2026-12-06T18:16:12Z",
+   "closeTime": 1796581261.9,
+   "p": 0.478642,
+   "q": 0.54,
+   "y": 0,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7613668-1",
+   "outcome": "Down",
+   "duration_s": 300,
+   "ts": "2026-12-06T18:16:12Z",
+   "closeTime": 1796581261.9,
+   "p": 0.521358,
+   "q": 0.47,
+   "y": 1,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7613667-0",
+   "outcome": "Up",
+   "duration_s": 900,
+   "ts": "2026-12-06T18:16:12Z",
+   "closeTime": 1796581835.3,
+   "p": 0.528274,
+   "q": 0.52,
+   "y": 0,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7613656-0",
+   "outcome": "Up",
+   "duration_s": 300,
+   "ts": "2026-12-06T18:17:20Z",
+   "closeTime": 1796581247.5,
+   "p": 0.60979,
+   "q": 0.75,
+   "y": 0,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7613656-1",
+   "outcome": "Down",
+   "duration_s": 300,
+   "ts": "2026-12-06T18:17:20Z",
+   "closeTime": 1796581247.5,
+   "p": 0.39021,
+   "q": 0.3,
+   "y": 1,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7613668-0",
+   "outcome": "Up",
+   "duration_s": 300,
+   "ts": "2026-12-06T18:17:20Z",
+   "closeTime": 1796581229.2,
+   "p": 0.616809,
+   "q": 0.55,
+   "y": 0,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7613668-1",
+   "outcome": "Down",
+   "duration_s": 300,
+   "ts": "2026-12-06T18:17:20Z",
+   "closeTime": 1796581229.2,
+   "p": 0.383191,
+   "q": 0.52,
+   "y": 1,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7613667-0",
+   "outcome": "Up",
+   "duration_s": 900,
+   "ts": "2026-12-06T18:17:20Z",
+   "closeTime": 1796581814.9,
+   "p": 0.601389,
+   "q": 0.53,
+   "y": 0,
+   "model": "updown",
+   "model_version": null
+  },
+  {
+   "marketId": "POLY-7613667-1",
+   "outcome": "Down",
+   "duration_s": 900,
+   "ts": "2026-12-06T18:17:20Z",
+   "closeTime": 1796581814.9,
+   "p": 0.400016,
+   "q": 0.49,
+   "y": 1,
+   "model": "updown",
+   "model_version": null
+  }
+ ],
+ "pending_fair": 0,
+ "no_quote": 0,
+ "report": {
+  "model_fair": {
+   "n": 12,
+   "status": "insufficient sample (n=12 < min_n=20)",
+   "brier": null,
+   "log_loss": null
+  },
+  "baseline_market_quote": {
+   "n": 12,
+   "status": "insufficient sample (n=12 < min_n=20)",
+   "brier": null,
+   "log_loss": null
+  },
+  "baseline_constant_0.5": {
+   "n": 12,
+   "status": "insufficient sample (n=12 < min_n=20)",
+   "brier": null,
+   "log_loss": null
+  },
+  "by_horizon_s": {
+   "300": {
+    "n": 8,
+    "status": "insufficient sample (n=8 < min_n=20)",
+    "brier": null,
+    "log_loss": null
+   },
+   "900": {
+    "n": 4,
+    "status": "insufficient sample (n=4 < min_n=20)",
+    "brier": null,
+    "log_loss": null
+   }
+  },
+  "calibration_model": [
+   {
+    "bin": "0.0-0.2",
+    "n": 0,
+    "mean_pred": null,
+    "observed_freq": null
+   },
+   {
+    "bin": "0.2-0.4",
+    "n": 3,
+    "mean_pred": 0.3835,
+    "observed_freq": 1.0
+   },
+   {
+    "bin": "0.4-0.6",
+    "n": 5,
+    "mean_pred": 0.4971,
+    "observed_freq": 0.6
+   },
+   {
+    "bin": "0.6-0.8",
+    "n": 4,
+    "mean_pred": 0.6127,
+    "observed_freq": 0.0
+   },
+   {
+    "bin": "0.8-1.0",
+    "n": 0,
+    "mean_pred": null,
+    "observed_freq": null
+   }
+  ],
+  "calibration_market_quote": [
+   {
+    "bin": "0.0-0.2",
+    "n": 0,
+    "mean_pred": null,
+    "observed_freq": null
+   },
+   {
+    "bin": "0.2-0.4",
+    "n": 1,
+    "mean_pred": 0.3,
+    "observed_freq": 1.0
+   },
+   {
+    "bin": "0.4-0.6",
+    "n": 9,
+    "mean_pred": 0.5167,
+    "observed_freq": 0.4444
+   },
+   {
+    "bin": "0.6-0.8",
+    "n": 2,
+    "mean_pred": 0.755,
+    "observed_freq": 0.5
+   },
+   {
+    "bin": "0.8-1.0",
+    "n": 0,
+    "mean_pred": null,
+    "observed_freq": null
+   }
+  ]
+ },
+ "resolution_source": "Jupiter Prediction API GET /markets/{id} (status/result)"
+}
