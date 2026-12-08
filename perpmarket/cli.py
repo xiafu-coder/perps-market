@@ -196,7 +196,9 @@ def do_scan(args) -> int:
         "bid) from the live orderbook, in cents; `unavailable` means the "
         "book was not fetched, was empty or one-sided this run — volume is "
         "never substituted for it. Depth by price band is in the inputs "
-        "block below.*",
+        "block below: band keys are price ranges in cents (0-100) and the "
+        "values are the summed level sizes in **shares of that side's "
+        "outcome token**, not USD notional.*",
         "",
         "## Inputs per market (attribution)",
         "",
