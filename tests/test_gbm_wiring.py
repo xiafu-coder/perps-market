@@ -398,6 +398,20 @@ class EvalByModelTests(unittest.TestCase):
                          "insufficient sample (n=1 < min_n=20)")
         self.assertIsNone(rep["by_model"]["gbm"]["brier"])
 
+    def test_by_model_pure_v030_records_default_to_updown(self):
+        # pre-v0.4.0 snapshots carry no "model" field; they were all up/down
+        # rows and must default into the updown family instead of silently
+        # vanishing from the split
+        recs = [{"marketId": f"M-{i}", "outcome": "Up", "duration_s": 300,
+                 "ts": "2026-12-06T17:50:09Z", "closeTime": 1796580000.0,
+                 "p": 0.7, "q": 0.4, "y": 1} for i in range(20)]
+        rep = ev.evaluate(recs, min_n=20)
+        self.assertEqual(rep["by_model"]["updown"]["n"], 20)
+        self.assertNotIn("gbm", rep["by_model"])
+        # empty records keep an explicit placeholder block
+        empty = ev.evaluate([], min_n=20)
+        self.assertEqual(empty["by_model"]["updown"]["status"], "no resolved records")
+
     def test_render_lists_models(self):
         recs = [self._rec(i, "updown") for i in range(20)] + \
                [self._rec(i, "gbm", fair=0.9) for i in range(20)]
