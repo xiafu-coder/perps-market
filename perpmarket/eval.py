@@ -262,8 +262,17 @@ def evaluate(records: list, min_n: int = DEFAULT_MIN_N) -> dict:
     # pooling two models into one Brier number without showing the split
     # would be a methodology bug.
     models: dict = {}
-    for mdl in sorted({str(r.get("model")) for r in records if r.get("model")}):
-        models[mdl] = block([r for r in records if str(r.get("model")) == mdl])
+
+    def _model_of(r) -> str:
+        # pre-v0.4.0 snapshots carry no model field; every snapshot before
+        # the GBM wiring was an up/down window row, so they default to
+        # "updown" instead of silently disappearing from the split
+        return str(r.get("model") or "updown")
+
+    for mdl in sorted({_model_of(r) for r in records}):
+        models[mdl] = block([r for r in records if _model_of(r) == mdl])
+    if not models:
+        models["updown"] = {"n": 0, "status": "no resolved records", "brier": None, "log_loss": None}
 
     report = {
         "model_fair": block(records, "p"),

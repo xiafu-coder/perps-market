@@ -245,4 +245,9 @@ def orderbook_summary(book) -> Optional[dict]:
         "one_sided": not (yes and no),
         "yes_depth_by_band": depth_by_band(yes),
         "no_depth_by_band": depth_by_band(no),
+        # self-describing units: the API exposes per-level sizes in shares of
+        # the side's outcome token (not USD notional) — without this label a
+        # reader cannot tell 140.0 in "25-50c" from dollars or lots
+        "depth_unit": "level-size sums in shares of the side's outcome token; "
+                      "band keys are price ranges in cents",
     }
