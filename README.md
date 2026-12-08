@@ -45,8 +45,11 @@ GET requests only.
   reported as a **discrepancy**, not as an executable opportunity.
 - Fetches the **live orderbook** for priced candidates (budgeted at 0.5 rps):
   YES best bid, implied YES ask (100 − best NO bid), mid, spread, and
-  share-size depth in explicit price bands. Missing/one-sided/malformed
-  books are shown as `unavailable` — nothing is substituted.
+  share-size depth in explicit price bands (prices in cents; depth values are
+  the summed level sizes in **shares of that side's outcome token**, not USD
+  notional — the summary dict carries an explicit `depth_unit` label).
+  Missing/one-sided/malformed books are shown as `unavailable` — nothing is
+  substituted.
 - Ranks by `|discrepancy| × 24h event volume`. The volume is an
   **activity proxy** — it is **not** liquidity and never labeled as such;
   depth and spread live in their own columns.
@@ -130,6 +133,8 @@ are produced anywhere, by design.
   market baseline is the point — beating 0.5 alone means nothing.
   Since v0.4.0 the log mixes model families (updown / gbm); the report
   adds per-model rows so a pooled number is never the only view.
+  Pre-v0.4.0 records (no `model` field) default to the `updown` family
+  instead of silently dropping out of the split.
 - Guards: invalid probabilities are excluded (never clipped into truth);
   predictions stamped after closeTime are dropped (no look-ahead);
   unresolved markets stay unresolved — nothing is guessed.
@@ -156,6 +161,9 @@ are produced anywhere, by design.
 - The evaluation history starts 2026-12-06; the first resolved sample
   (N=12) is below the reporting gate — see `reports/eval-2026-12-07.md`
   for the resolved-sample report; raw records live in the local resolutions cache (gitignored).
+  All 12 resolved records are up/down-family (they predate the v0.4.0 GBM
+  wiring); the GBM family has **0 resolved predictions** so far, so no
+  Brier/Log Loss figure for strike pricing exists yet and none is invented.
 - GET-only: no orders, no wallets, no transactions, no keys required
   (CoinGecko key optional; Jupiter key optional).
 
@@ -163,7 +171,7 @@ are produced anywhere, by design.
 
 ```bash
 pip install -r requirements.txt
-python -m unittest discover -s tests -v          # 82 offline tests, no network
+python -m unittest discover -s tests -v          # 83 offline tests, no network
 python -m perpmarket scan --top 6                # live screen, needs internet only
 python -m perpmarket watch --limit 12            # one snapshot cycle
 python -m perpmarket eval --resolve              # evaluation over your watch log

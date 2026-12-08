@@ -4,6 +4,30 @@ All notable changes. Dates are UTC. The project follows honesty-first
 reporting: only changes that actually landed and passed the offline suite
 are listed, and every claim links to a reproducible artifact.
 
+## 0.4.1 — 2026-12-08 — model-family honesty + self-describing book units
+
+- **Model-family accounting fixed in `eval.by_model`.** Pre-v0.4.0 snapshots
+  carry no `model` field and were silently dropped from the by-model split;
+  they were all up/down rows, so they now default to the `updown` family
+  (explicit comment + regression test). An empty resolved set keeps an
+  explicit `updown: no resolved records` placeholder block.
+- **GBM sample stated honestly.** `reports/eval-2026-12-07.md` gains a dated
+  addendum: all 12 resolved records are up/down-family (they predate the GBM
+  wiring), the GBM family has **0 resolved predictions** so far, so no
+  Brier/Log Loss figure for strike pricing exists and none is invented. The
+  README limitation bullet says the same.
+- **Orderbook depth units are self-describing.** `orderbook_summary()` now
+  carries `depth_unit` ("level-size sums in shares of the side's outcome
+  token; band keys are price ranges in cents") so a snapshot reader cannot
+  mistake 140.0 in "25-50c" for dollars; the scan-report footnote spells out
+  the same units. Schema-2 snapshots keep adding fields (backward-compatible;
+  the eval pipeline ignores unknown keys).
+- Local cron deployment synced to v0.4.0 code before this bump: the watch
+  loop now emits `version: 0.4.0+` summaries with `gbm_rows`/`strike_note`
+  (live smoke 2026-12-08 03:58 UTC: WATCH_OK/DATA_OK, 18 rows, 6 GBM rows),
+  matching the committed evidence instead of the stale v0.3.0 tree.
+- Tests: 82 → 83, all offline.
+
 ## 0.4.0 — 2026-12-07 — GBM strike ladders wired into the screener
 
 - **Strike-ladder markets are now priced** (`screen.screen_strike`,
